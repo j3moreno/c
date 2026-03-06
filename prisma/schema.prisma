@@ -1,0 +1,458 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── USERS & AUTH ──────────────────────────────────────────────
+
+model User {
+  id             String    @id @default(cuid())
+  name           String?
+  email          String    @unique
+  emailVerified  DateTime?
+  hashedPassword String?
+  image          String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  accounts          Account[]
+  sessions          Session[]
+  memberships       OrganizationMember[]
+  messages          Message[]
+  conversations     Conversation[]
+  memories          Memory[]
+  preferences       UserPreference[]
+  voiceNotes        VoiceNote[]
+  auditLogs         AuditLog[]
+  sentInvitations   Invitation[]         @relation("InvitationSender")
+
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ─── ORGANIZATIONS & MULTI-TENANCY ────────────────────────────
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  logo      String?
+  branding  Json?    @default("{}")
+  settings  Json?    @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members        OrganizationMember[]
+  roles          Role[]
+  bots           Bot[]
+  providerConfigs ProviderConfig[]
+  conversations  Conversation[]
+  attachments    Attachment[]
+  apiKeys        ApiKey[]
+  auditLogs      AuditLog[]
+  analyticsEvents AnalyticsEvent[]
+  usageRecords   UsageRecord[]
+  invitations    Invitation[]
+
+  @@map("organizations")
+}
+
+model OrganizationMember {
+  id             String   @id @default(cuid())
+  userId         String
+  organizationId String
+  roleId         String
+  isActive       Boolean  @default(true)
+  joinedAt       DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  role         Role         @relation(fields: [roleId], references: [id])
+
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+  @@map("organization_members")
+}
+
+model Invitation {
+  id             String           @id @default(cuid())
+  email          String
+  organizationId String
+  roleId         String
+  status         InvitationStatus @default(PENDING)
+  token          String           @unique
+  expiresAt      DateTime
+  sentById       String
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  role         Role         @relation(fields: [roleId], references: [id])
+  sentBy       User         @relation("InvitationSender", fields: [sentById], references: [id])
+
+  @@index([organizationId])
+  @@index([token])
+  @@map("invitations")
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  EXPIRED
+  CANCELLED
+}
+
+// ─── ROLES & PERMISSIONS (RBAC) ───────────────────────────────
+
+model Role {
+  id             String   @id @default(cuid())
+  name           String
+  description    String?
+  organizationId String
+  isSystem       Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  permissions  RolePermission[]
+  members      OrganizationMember[]
+  invitations  Invitation[]
+
+  @@unique([name, organizationId])
+  @@index([organizationId])
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  description String?
+  category    String
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String @id @default(cuid())
+  roleId       String
+  permissionId String
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+// ─── BOTS ─────────────────────────────────────────────────────
+
+model Bot {
+  id             String   @id @default(cuid())
+  name           String
+  description    String?
+  avatar         String?
+  systemPrompt   String?  @db.Text
+  category       String   @default("general")
+  organizationId String
+  isActive       Boolean  @default(true)
+  settings       Json?    @default("{}")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+
+  @@index([organizationId])
+  @@map("bots")
+}
+
+// ─── PROVIDERS ────────────────────────────────────────────────
+
+model ProviderConfig {
+  id             String   @id @default(cuid())
+  provider       String
+  name           String
+  apiKey         String   @db.Text
+  baseUrl        String?
+  models         Json     @default("[]")
+  isActive       Boolean  @default(true)
+  organizationId String
+  settings       Json?    @default("{}")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization  Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+
+  @@index([organizationId])
+  @@map("provider_configs")
+}
+
+// ─── CONVERSATIONS & MESSAGES ─────────────────────────────────
+
+model Conversation {
+  id               String             @id @default(cuid())
+  title            String             @default("New Conversation")
+  organizationId   String
+  userId           String
+  botId            String
+  providerConfigId String?
+  model            String?
+  temperature      Float              @default(0.7)
+  systemPrompt     String?            @db.Text
+  maxTokens        Int?
+  status           ConversationStatus @default(ACTIVE)
+  metadata         Json?              @default("{}")
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bot            Bot             @relation(fields: [botId], references: [id])
+  providerConfig ProviderConfig? @relation(fields: [providerConfigId], references: [id])
+  messages       Message[]
+  attachments    Attachment[]
+
+  @@index([organizationId])
+  @@index([userId])
+  @@index([botId])
+  @@map("conversations")
+}
+
+enum ConversationStatus {
+  ACTIVE
+  ARCHIVED
+  DELETED
+}
+
+model Message {
+  id             String      @id @default(cuid())
+  conversationId String
+  userId         String?
+  role           MessageRole
+  content        String      @db.Text
+  tokenCount     Int?
+  cost           Float?
+  model          String?
+  metadata       Json?       @default("{}")
+  createdAt      DateTime    @default(now())
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id])
+  attachments  Attachment[]
+  voiceNote    VoiceNote?
+
+  @@index([conversationId])
+  @@index([userId])
+  @@map("messages")
+}
+
+enum MessageRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+// ─── MEMORY & PREFERENCES ─────────────────────────────────────
+
+model Memory {
+  id             String     @id @default(cuid())
+  userId         String
+  type           MemoryType
+  key            String
+  value          String     @db.Text
+  conversationId String?
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+  @@map("memories")
+}
+
+enum MemoryType {
+  SHORT_TERM
+  LONG_TERM
+  SEMANTIC
+}
+
+model UserPreference {
+  id        String   @id @default(cuid())
+  userId    String
+  key       String
+  value     String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId])
+  @@map("user_preferences")
+}
+
+// ─── ATTACHMENTS & VOICE NOTES ────────────────────────────────
+
+model Attachment {
+  id             String   @id @default(cuid())
+  fileName       String
+  fileType       String
+  fileSize       Int
+  storageKey     String
+  url            String?
+  organizationId String
+  conversationId String?
+  messageId      String?
+  uploadedById   String?
+  createdAt      DateTime @default(now())
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id])
+  message      Message?      @relation(fields: [messageId], references: [id])
+
+  @@index([organizationId])
+  @@index([conversationId])
+  @@map("attachments")
+}
+
+model VoiceNote {
+  id           String  @id @default(cuid())
+  messageId    String  @unique
+  userId       String
+  storageKey   String
+  duration     Int?
+  transcript   String? @db.Text
+  originalUrl  String?
+  createdAt    DateTime @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@map("voice_notes")
+}
+
+// ─── API KEYS ─────────────────────────────────────────────────
+
+model ApiKey {
+  id             String    @id @default(cuid())
+  name           String
+  key            String    @unique
+  hashedKey      String
+  scopes         Json      @default("[]")
+  organizationId String
+  lastUsedAt     DateTime?
+  expiresAt      DateTime?
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([key])
+  @@map("api_keys")
+}
+
+// ─── AUDIT & ANALYTICS ───────────────────────────────────────
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  action         String
+  entity         String
+  entityId       String?
+  details        Json?    @default("{}")
+  userId         String?
+  organizationId String
+  ipAddress      String?
+  createdAt      DateTime @default(now())
+
+  user         User?        @relation(fields: [userId], references: [id])
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([userId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model AnalyticsEvent {
+  id             String   @id @default(cuid())
+  event          String
+  properties     Json?    @default("{}")
+  organizationId String
+  userId         String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([event])
+  @@index([createdAt])
+  @@map("analytics_events")
+}
+
+model UsageRecord {
+  id             String   @id @default(cuid())
+  organizationId String
+  provider       String
+  model          String
+  inputTokens    Int      @default(0)
+  outputTokens   Int      @default(0)
+  cost           Float    @default(0)
+  date           DateTime @db.Date
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, date])
+  @@index([organizationId, provider])
+  @@map("usage_records")
+}
